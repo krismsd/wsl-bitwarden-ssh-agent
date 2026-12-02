@@ -29,7 +29,7 @@ ssh / ansible ──► ~/.ssh/bitwarden-agent.sock ──► socat ──► bi
 
 ## Requirements
 
-- WSL 2 with systemd (`[boot] systemd=true` in `/etc/wsl.conf`).
+- WSL 2 with systemd (`[boot] systemd=true` in `/etc/wsl.conf`), and linger enabled for your user (`sudo loginctl enable-linger $USER`). Without linger, your systemd user services only start when a login session registers, and after a WSL restart that doesn't always happen, so the agent silently stays down.
 - Bitwarden desktop for Windows, with **Settings → SSH agent** turned on.
 - [npiperelay](https://github.com/albertony/npiperelay) on Windows: `winget install albertony.npiperelay`.
 - In WSL: `sudo apt install socat python3 python3-pil`. Pillow is only used to draw the banners; without it, toasts appear without one.
@@ -79,6 +79,7 @@ For an end-to-end check, lock Bitwarden and run `ssh` to a host that uses one of
 ## Troubleshooting
 
 - **`agent refused operation` or `Authentication timeout`:** the vault is locked. Unlock Bitwarden and re-run.
+- **`Error connecting to agent: No such file or directory`** (the socket is missing) **and `systemctl --user` says `Failed to connect to bus`:** your user manager isn't running, usually after a WSL restart without linger. Run `sudo loginctl enable-linger $USER`; the service then starts straight away and after every restart.
 - **`communication with agent failed`:** Bitwarden isn't running, or its SSH agent is turned off. Check `journalctl --user -u bitwarden-ssh-agent`.
 - **No toast:** check Windows notification settings for *Windows PowerShell*, and Focus Assist / Do Not Disturb.
 - **Git:** this doesn't need to be your Git transport. If GitHub is set up over HTTPS with `gh`, Git works even while the vault is locked.

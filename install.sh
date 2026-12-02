@@ -36,6 +36,10 @@ grep -qi microsoft /proc/version || die "this is for WSL"
 [[ -x $powershell ]] || die "Windows PowerShell not found at $powershell"
 systemctl --user show-environment >/dev/null 2>&1 \
   || die "systemd user session not running (set [boot] systemd=true in /etc/wsl.conf)"
+# Without linger, the user manager (and so this service) only starts when a login
+# session registers, which WSL doesn't always do after a restart.
+[[ $(loginctl show-user "$USER" -p Linger --value 2>/dev/null) == yes ]] \
+  || say "Linger is off: the agent may not come back after WSL restarts. Fix: sudo loginctl enable-linger $USER"
 missing=()
 for cmd in socat python3 iconv base64 wslpath; do command -v "$cmd" >/dev/null || missing+=("$cmd"); done
 ((${#missing[@]} == 0)) || die "missing commands: ${missing[*]} (e.g. sudo apt install socat python3)"
