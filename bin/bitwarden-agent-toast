@@ -1,0 +1,67 @@
+#!/usr/bin/env bash
+# bitwarden-agent-toast waiting|refused [KEY]   show the Bitwarden SSH-agent toast
+# bitwarden-agent-toast clear                    remove it (screen and Action Center)
+#
+# Used by bitwarden-agent-watch. Every toast shares one tag, so a new one replaces
+# the old instead of stacking. Needs only Windows PowerShell 5.1 (WinRT toast API).
+#
+# BW_AGENT_ASSETS is the file:/// URI of the Windows folder holding bitwarden.png and
+# banner-*.png (written by install.sh to ~/.config/wsl-bitwarden-ssh-agent/env).
+# Toasts can't set a background colour, so the Bitwarden-blue banner is a hero image.
+set -u
+mode=${1:-}; key=${2:-}
+
+config=${XDG_CONFIG_HOME:-$HOME/.config}/wsl-bitwarden-ssh-agent/env
+if [[ -z ${BW_AGENT_ASSETS:-} && -r $config ]]; then
+  # shellcheck source=/dev/null
+  . "$config"
+fi
+assets=${BW_AGENT_ASSETS:-}
+powershell=${BW_AGENT_POWERSHELL:-/mnt/c/WINDOWS/System32/WindowsPowerShell/v1.0/powershell.exe}
+
+xml() { printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g' -e 's/"/\&quot;/g'; }
+image() { [[ -n $assets ]] && printf '<image placement="%s" %ssrc="%s/%s"/>' "$1" "$2" "$assets" "$3"; }
+
+case $mode in
+  waiting)
+    title='🔒 Unlock Bitwarden'
+    body='An SSH signature is waiting. It will go through as soon as you unlock.'
+    progress='<progress title="SSH signature" value="indeterminate" status="Waiting for unlock…"/>'
+    hero=banner-waiting.png ;;
+  refused)
+    title='⛔ Bitwarden refused an SSH signature'
+    body='The vault is probably locked. Unlock it, then re-run the command.'
+    progress=''
+    hero=banner-refused.png ;;
+  clear) ;;
+  *) echo "usage: $0 waiting|refused [KEY] | clear" >&2; exit 2 ;;
+esac
+
+if [[ $mode == clear ]]; then
+  body_ps='[Windows.UI.Notifications.ToastNotificationManager]::History.Remove("ssh-sign", "bitwarden-agent", $app)'
+else
+  attribution=''
+  [[ -n $key ]] && attribution="<text placement=\"attribution\">Key: $(xml "$key")</text>"
+  toast="<toast scenario=\"reminder\" activationType=\"protocol\" launch=\"bitwarden://\">\
+<visual><binding template=\"ToastGeneric\">$(image hero '' "$hero")\
+<text hint-maxLines=\"1\">$(xml "$title")</text><text>$(xml "$body")</text>$attribution\
+$(image appLogoOverride 'hint-crop="circle" ' bitwarden.png)$progress\
+</binding></visual>\
+<actions><action content=\"Open Bitwarden\" activationType=\"protocol\" arguments=\"bitwarden://\"/>\
+<action content=\"Dismiss\" arguments=\"dismiss\" activationType=\"system\"/></actions>\
+<audio src=\"ms-winsoundevent:Notification.Reminder\"/></toast>"
+  body_ps="\$x = New-Object Windows.Data.Xml.Dom.XmlDocument
+\$x.LoadXml('${toast//\'/\'\'}')
+\$t = [Windows.UI.Notifications.ToastNotification]::new(\$x)
+\$t.Tag = 'ssh-sign'; \$t.Group = 'bitwarden-agent'
+[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier(\$app).Show(\$t)"
+fi
+
+ps="[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null
+[Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime] | Out-Null
+\$app = '{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\WindowsPowerShell\v1.0\powershell.exe'
+$body_ps"
+
+enc=$(printf '%s' "$ps" | iconv -t UTF-16LE | base64 -w0)
+cd /mnt/c 2>/dev/null || cd /
+exec "$powershell" -NoProfile -NonInteractive -EncodedCommand "$enc"

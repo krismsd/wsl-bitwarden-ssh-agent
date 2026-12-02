@@ -1,0 +1,19 @@
+[Unit]
+Description=Bridge Bitwarden desktop's SSH agent (Windows named pipe) to a Unix socket
+Documentation=https://github.com/albertony/npiperelay
+
+[Service]
+# socat listens on the socket and, per connection, runs bitwarden-agent-watch, which
+# relays to Bitwarden's pipe through npiperelay.exe (-p waits while the pipe is busy)
+# and raises a Windows toast when a signature waits on an unlock or is refused.
+# install.sh writes the env file: NPIPERELAY, BW_AGENT_ASSETS and the timings below.
+Environment=BW_AGENT_NOTIFY_AFTER=3
+Environment=BW_AGENT_NOTIFY_COOLDOWN=60
+EnvironmentFile=%h/.config/wsl-bitwarden-ssh-agent/env
+ExecStartPre=/bin/rm -f %h/.ssh/bitwarden-agent.sock
+ExecStart=/usr/bin/socat UNIX-LISTEN:%h/.ssh/bitwarden-agent.sock,fork,umask=077 "EXEC:%h/.local/bin/bitwarden-agent-watch ${NPIPERELAY} -ei -s -p //./pipe/openssh-ssh-agent,nofork"
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=default.target

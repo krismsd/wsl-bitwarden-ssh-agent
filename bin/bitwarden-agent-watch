@@ -1,0 +1,163 @@
+#!/usr/bin/env python3
+"""Relay one SSH-agent connection to Bitwarden and toast when it stalls or refuses.
+
+Run by socat once per connection (see systemd/bitwarden-ssh-agent.service): stdin/stdout are
+the client, argv is the relay command (npiperelay.exe ...). Bytes pass through
+untouched; the agent framing (uint32 length + type byte) is only read to:
+  - toast when a sign request waits (Bitwarden is holding it for an unlock) or is
+    refused (vault locked), naming the key from the agent's own identity list;
+  - clear that toast as soon as any signature succeeds.
+
+A stamp file marks "a toast is showing": its mtime rate-limits repeats, and clearing
+deletes it, so the next lock toasts straight away.
+
+Env:
+  BW_AGENT_NOTIFY_AFTER     seconds a sign request may wait before a toast (default 3)
+  BW_AGENT_NOTIFY_COOLDOWN  minimum seconds between toasts while one is up (default 60)
+"""
+import os
+import struct
+import subprocess
+import sys
+import threading
+import time
+from collections import deque
+
+IDENTITIES_ANSWER = 12
+SIGN_REQUEST = 13
+SIGN_RESPONSE = 14
+AGENT_FAILURE = 5
+
+NOTIFY_AFTER = float(os.environ.get("BW_AGENT_NOTIFY_AFTER", "3"))
+COOLDOWN = float(os.environ.get("BW_AGENT_NOTIFY_COOLDOWN", "60"))
+STAMP = os.path.join(
+    os.environ.get("XDG_RUNTIME_DIR") or os.path.expanduser("~/.cache"),
+    "bitwarden-agent-watch.last",
+)
+TOAST = os.path.join(os.path.dirname(os.path.realpath(__file__)), "bitwarden-agent-toast")
+
+
+def run_toast(*args):
+    try:
+        subprocess.Popen(
+            [TOAST, *args],
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL, start_new_session=True,
+        )
+    except OSError:
+        pass
+
+
+def show(mode, key):
+    """Show the toast unless one went up within COOLDOWN (shared across connections)."""
+    try:
+        if time.time() - os.path.getmtime(STAMP) < COOLDOWN:
+            return
+    except OSError:
+        pass
+    try:
+        with open(STAMP, "w"):
+            pass
+    except OSError:
+        pass
+    run_toast(mode, key or "")
+
+
+def clear():
+    """Remove the toast if one is up."""
+    try:
+        os.unlink(STAMP)
+    except OSError:
+        return
+    run_toast("clear")
+
+
+def read_string(buf, off):
+    (n,) = struct.unpack_from(">I", buf, off)
+    return buf[off + 4:off + 4 + n], off + 4 + n
+
+
+class Frames:
+    """Incrementally split a byte stream into agent messages: (type, payload)."""
+
+    def __init__(self):
+        self.buf = b""
+
+    def feed(self, data):
+        self.buf += data
+        while len(self.buf) >= 4:
+            (n,) = struct.unpack(">I", self.buf[:4])
+            if len(self.buf) < 4 + n:
+                break
+            msg, self.buf = self.buf[4:4 + n], self.buf[4 + n:]
+            if msg:
+                yield msg[0], msg[1:]
+
+
+def main():
+    relay = subprocess.Popen(sys.argv[1:], stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0)
+    pending = deque()  # (request type, timer or None), answered in order
+    names = {}  # key blob -> comment, from this connection's identity list
+    lock = threading.Lock()
+
+    def client_to_agent():
+        frames = Frames()
+        try:
+            while data := os.read(0, 65536):
+                for kind, payload in frames.feed(data):
+                    timer = None
+                    if kind == SIGN_REQUEST:
+                        try:
+                            key = names.get(read_string(payload, 0)[0], "")
+                        except struct.error:
+                            key = ""
+                        timer = threading.Timer(NOTIFY_AFTER, show, ["waiting", key])
+                        timer.daemon = True
+                        timer.start()
+                        timer.key = key
+                    with lock:
+                        pending.append((kind, timer))
+                view = memoryview(data)
+                while view:
+                    view = view[relay.stdin.write(view):]
+        except (OSError, ValueError):
+            pass
+        finally:
+            try:
+                relay.stdin.close()
+            except OSError:
+                pass
+
+    threading.Thread(target=client_to_agent, daemon=True).start()
+
+    frames = Frames()
+    while data := os.read(relay.stdout.fileno(), 65536):
+        for kind, payload in frames.feed(data):
+            with lock:
+                req, timer = pending.popleft() if pending else (None, None)
+            if timer:
+                timer.cancel()
+            if kind == IDENTITIES_ANSWER:
+                try:
+                    (count,), off = struct.unpack_from(">I", payload), 4
+                    for _ in range(count):
+                        blob, off = read_string(payload, off)
+                        comment, off = read_string(payload, off)
+                        names[blob] = comment.decode(errors="replace")
+                except struct.error:
+                    pass
+            elif req == SIGN_REQUEST and kind == SIGN_RESPONSE:
+                clear()
+            elif req == SIGN_REQUEST and kind == AGENT_FAILURE:
+                show("refused", timer.key if timer else "")
+        try:
+            view = memoryview(data)
+            while view:
+                view = view[os.write(1, view):]
+        except OSError:
+            break
+    relay.wait()
+
+
+if __name__ == "__main__":
+    main()
