@@ -6,6 +6,7 @@ When the vault is locked, Bitwarden either holds a signature request until you u
 
 - **After 3 seconds of waiting**, you get a toast with Bitwarden-blue branding, the name of the key being asked for, a progress bar and an **Open Bitwarden** button. Unlock, and the command carries on.
 - **If Bitwarden refuses**, you get a red-striped toast telling you to unlock and re-run.
+- **If Bitwarden isn't running**, the relay waits for its pipe and the client never gets its key list, so no signature is ever asked for. After 3 seconds of that you get a grey-striped toast telling you to start Bitwarden. It goes away as soon as the agent answers.
 - **As soon as a signature succeeds**, the toast is removed from the screen and from Action Center.
 
 ## How it works
@@ -19,13 +20,13 @@ ssh / ansible ──► ~/.ssh/bitwarden-agent.sock ──► socat ──► bi
 - **`systemd/bitwarden-ssh-agent.service`** is a systemd user service. Its socat process listens on the Unix socket and starts the watcher once per connection.
 - **`bin/bitwarden-agent-watch`** (Python, standard library only) passes bytes through unchanged. It only reads the agent protocol framing, to spot sign requests:
   - It learns key names from the identities list the client asks for first.
-  - It starts a timer for each sign request, and shows a toast if no answer arrives before the timer fires.
+  - It starts a timer for each request, and shows a toast if no answer arrives before the timer fires: "unlock" for a sign request, "start Bitwarden" for anything else (normally the key list).
   - It toasts when the reply is `SSH_AGENT_FAILURE`.
-  - It clears the toast when the reply is a signature.
+  - It clears the toast when the reply is a signature, and clears a "start Bitwarden" toast on any reply.
 - **`bin/bitwarden-agent-toast`** builds the toast XML and runs it through Windows PowerShell 5.1, so nothing needs installing on Windows.
   - Every toast shares one tag, so a new one replaces the old instead of stacking.
   - A stamp file in `$XDG_RUNTIME_DIR` stops a playbook from producing one toast per connection. While a toast is showing, repeats are held back for 60 seconds. Clearing the toast resets that limit.
-- **`assets/make-assets.py`** reads Bitwarden's own icon and white wordmark from the local install's `app.asar` and renders the two banners. A toast can't set a background colour, so the blue comes from a hero image. No Bitwarden artwork ships with this repo.
+- **`assets/make-assets.py`** reads Bitwarden's own icon and white wordmark from the local install's `app.asar` and renders the three banners. A toast can't set a background colour, so the blue comes from a hero image. No Bitwarden artwork ships with this repo.
 
 ## Requirements
 
@@ -62,7 +63,7 @@ Add these to `~/.config/wsl-bitwarden-ssh-agent/env` (they override the service'
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `BW_AGENT_NOTIFY_AFTER` | `3` | Seconds a signature may wait before the toast |
+| `BW_AGENT_NOTIFY_AFTER` | `3` | Seconds a request may wait before the toast |
 | `BW_AGENT_NOTIFY_COOLDOWN` | `60` | Minimum seconds between repeat toasts while one is showing |
 
 The installer rewrites this file, so re-add any overrides after re-running it.
@@ -80,6 +81,7 @@ For an end-to-end check, lock Bitwarden and run `ssh` to a host that uses one of
 
 - **`agent refused operation` or `Authentication timeout`:** the vault is locked. Unlock Bitwarden and re-run.
 - **`Error connecting to agent: No such file or directory`** (the socket is missing) **and `systemctl --user` says `Failed to connect to bus`:** your user manager isn't running, usually after a WSL restart without linger. Run `sudo loginctl enable-linger $USER`; the service then starts straight away and after every restart.
+- **`ssh` hangs, with a "Start Bitwarden" toast:** Bitwarden isn't running, so the relay is waiting for its pipe. Start it and the command carries on.
 - **`communication with agent failed`:** Bitwarden isn't running, or its SSH agent is turned off. Check `journalctl --user -u bitwarden-ssh-agent`.
 - **No toast:** check Windows notification settings for *Windows PowerShell*, and Focus Assist / Do Not Disturb.
 - **Git:** this doesn't need to be your Git transport. If GitHub is set up over HTTPS with `gh`, Git works even while the vault is locked.

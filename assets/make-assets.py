@@ -3,10 +3,11 @@
 
     make-assets.py APP_ASAR OUT_DIR [FONT_TTF]
 
-Copies Bitwarden's app icon (images/icon.png) out of its app.asar and renders two
+Copies Bitwarden's app icon (images/icon.png) out of its app.asar and renders three
 728x364 hero banners (the toast's 2:1 hero size at 2x) from its white wordmark
-(images/logo-white@2x.png): Bitwarden blue with an amber (waiting) or red (refused)
-stripe. Toasts can't set a background colour, so the banner carries the branding.
+(images/logo-white@2x.png): Bitwarden blue with an amber (waiting), red (refused) or
+grey (unreachable) stripe. Toasts can't set a background colour, so the banner carries
+the branding.
 
 The images are Bitwarden's own, read from the local install, so none ship with this
 repo. Banners need Pillow; without it only the icon is written.
@@ -20,6 +21,7 @@ TOP, BOTTOM = (0x17, 0x5D, 0xDC), (0x0B, 0x3B, 0x9A)  # Bitwarden blue -> deeper
 BANNERS = {
     "banner-waiting.png": ("SSH signature waiting for unlock", (0xFF, 0xBF, 0x00)),
     "banner-refused.png": ("SSH signature refused", (0xE4, 0x50, 0x5A)),
+    "banner-unreachable.png": ("SSH agent not answering", (0xB0, 0xB8, 0xC4)),
 }
 
 
@@ -52,7 +54,7 @@ def render_banners(logo_png, out_dir, font_path):
     lw = 440
     logo = logo.resize((lw, round(logo.height * lw / logo.width)), Image.LANCZOS)
 
-    # Diagonal-ish vertical gradient, computed once and reused for both banners.
+    # Diagonal-ish vertical gradient, computed once and reused for every banner.
     base = Image.new("RGB", (W, H))
     px = base.load()
     for y in range(H):

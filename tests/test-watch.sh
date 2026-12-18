@@ -21,10 +21,12 @@ while d := os.read(0, 65536):
     while len(buf) >= 4 and len(buf) >= 4 + struct.unpack(">I", buf[:4])[0]:
         n = struct.unpack(">I", buf[:4])[0]; kind = buf[4]; buf = buf[4 + n:]
         if kind == 11:
+            if mode.startswith("slowlist"):
+                time.sleep(2)
             resp = bytes([12]) + struct.pack(">I", 1) + s(b"fake-key-blob") + s(b"test key")
         elif mode == "slow":
             time.sleep(2); resp = bytes([14]) + s(b"sig")
-        elif mode == "fail":
+        elif mode.endswith("fail"):
             resp = bytes([5])
         else:
             resp = bytes([14]) + s(b"sig")
@@ -65,6 +67,7 @@ expect() {
 }
 
 run ok 0 14;   expect "fast signature: no toast" ""
+run slowlist 0 14; expect "unanswered key list: unreachable toast, then cleared" "unreachable " "clear"
 run slow 0 14; expect "slow signature: waiting toast, then cleared" "waiting test key" "clear"
 run fail 0 5;  expect "refused signature: refused toast" "refused test key"
 run ok 0 14;   expect "next success clears the refused toast" "clear"
@@ -72,4 +75,6 @@ run fail 60 5; run fail 60 5
 expect "cooldown holds back a repeat while a toast is up" "refused test key"
 run ok 60 14;  expect "clearing resets the cooldown" "clear"
 run fail 60 5; expect "after a clear, the next lock toasts at once" "refused test key"
+run slowlist-fail 60 5
+expect "a slow key-list answer leaves a refused toast up" ""
 echo "all passed"
